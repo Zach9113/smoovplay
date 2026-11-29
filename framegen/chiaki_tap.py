@@ -431,6 +431,15 @@ class SizeRepeatDetector:
         return decision
 
 
+def _is_10bit(fr) -> bool:
+    """A decoded frame with 10-bit samples (P010 on the GPU, yuv420p10le in software)."""
+    name = fr.format.name
+    if name == "cuda":
+        sw = fr.sw_format.name if fr.sw_format is not None else ""
+        return sw in ("p010le", "p016le")
+    return name in ("yuv420p10le", "p010le")
+
+
 def cuda_frame_to_bgr(fr):
     """A decoded NVDEC frame (NV12, still on the GPU) -> HxWx3 uint8 BGR CUDA tensor, without leaving the GPU.
 
@@ -453,7 +462,15 @@ def cuda_frame_to_bgr(fr):
     b = lum + 2 * (1 - kb) * u
     g = lum - (2 * kb * (1 - kb) / kg) * u - (2 * kr * (1 - kr) / kg) * v
     r = lum + 2 * (1 - kr) * v
-    return torch.stack([b, g, r], -1).clamp_(0, 255).round_().to(torch.uint8)
+    dither = getattr(cuda_frame_to_bgr, "_dither", None)
+    if dither is None or dither.shape != y.shape or dither.device != y.device:
+        h, w = y.shape
+        yy = torch.arange(h, device=y.device, dtype=torch.float32)[:, None]
+        xx = torch.arange(w, device=y.device, dtype=torch.float32)[None, :]
+        cuda_frame_to_bgr._dither = dither = (
+            torch.frac(52.9829189 * torch.frac(0.06711056 * xx + 0.00583715 * yy)) - 0.5
+        )
+    return (torch.stack([b, g, r], -1) + dither.unsqueeze(-1)).clamp_(0, 255).round_().to(torch.uint8)
 
 
 class ChiakiSource:
@@ -704,6 +721,16 @@ class ChiakiSource:
             damaged_left = max(0, damaged_left - 1)
 
     def _image(self, fr):
+        if self.convert is None and _is_10bit(fr):
+            # A 10-bit (HDR) picture with no converter: the header said 8-bit when we joined (a stale tap left by a
+            # killed chiaki-ng, then a new HDR session). The 8-bit path would read P010 as NV12 (a magenta screen), so
+            # tone-map it to SDR as the "sdr" setting does.
+            from .hdr import StreamConverter
+            import torch
+            self.hdr_stream = True
+            self.convert = StreamConverter(getattr(self, "_hdr_out", None) or "sdr8",
+                                           "cuda" if torch.cuda.is_available() else "cpu")
+            print(f"{self.tag} the stream turned out to be 10-bit HDR: shown in SDR")
         if self.convert is not None:
             img = self.convert(fr)
             if not self.convert.said:
@@ -717,6 +744,7 @@ class ChiakiSource:
         "pq16" (kept HDR10, for HDR output) or None (off: as before; why: the reason, if it's on but can't be used).
         Only an HDR stream is converted."""
         self._hdr_told = True
+        self._hdr_out = out
         if out is None:
             if self.hdr_stream and why:
                 print(f"{self.tag} WARNING: this stream is HDR, but {why}, so its colours look washed out. "

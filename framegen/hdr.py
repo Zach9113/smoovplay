@@ -315,8 +315,17 @@ def _yuv_lut(info: FrameInfo, out: str, src_peak: float, display_peak: float | N
 
 
 def _sdr_finish(lin: torch.Tensor) -> torch.Tensor:
-    """Linear BT.709 (1 = SDR white), from a LUT -> uint8 SDR: clipped, then gamma, exactly, per pixel."""
-    return lin.clamp_(0.0, 1.0).pow_(1.0 / SDR_GAMMA).mul_(255.0).round_().to(torch.uint8)
+    """Linear BT.709 (1 = SDR white), from a LUT -> uint8 SDR: clipped, then gamma + blue-noise dither, per pixel."""
+    f = lin.clamp_(0.0, 1.0).pow_(1.0 / SDR_GAMMA).mul_(255.0)
+    dither = getattr(_sdr_finish, "_dither", None)
+    if dither is None or dither.shape != f.shape[:2] or dither.device != f.device:
+        h, w = f.shape[:2]
+        y = torch.arange(h, device=f.device, dtype=torch.float32)[:, None]
+        x = torch.arange(w, device=f.device, dtype=torch.float32)[None, :]
+        # Interleaved Gradient Noise (Jimenez 2014): breaks up 10-bit -> 8-bit quantization steps with zero blur
+        ign = torch.frac(52.9829189 * torch.frac(0.06711056 * x + 0.00583715 * y)) - 0.5
+        _sdr_finish._dither = dither = ign.unsqueeze(-1)
+    return (f + dither).clamp_(0.0, 255.0).round_().to(torch.uint8)
 
 
 _PQ_SDR_LUTS: dict = {}
@@ -436,8 +445,11 @@ class StreamConverter:
                 y.dtype in (torch.int16, torch.uint16)
             if ten:
                 y, uv = _u16(y), _u16(uv)
-                if uv.dim() == 2:  # interleaved as bytes: W bytes per row = W/2 pairs of 16-bit U, V
-                    uv = uv.view(uv.shape[0], -1, 2)
+                if uv.dim() == 2:  # interleaved as bytes (or packed uint16s): W/2 pairs of 16-bit U, V per row
+                    if uv.shape[1] == y.shape[1]:
+                        uv = uv.view(uv.shape[0], -1, 2)
+                    else:
+                        uv = torch.stack([uv & 0xFFFF, (uv >> 16) & 0xFFFF], -1)
                 bits, yf, uf, vf = 10, (y >> 6).float(), (uv[..., 0] >> 6).float(), (uv[..., 1] >> 6).float()
             else:
                 bits, yf, uf, vf = 8, y.float(), uv[..., 0].float(), uv[..., 1].float()
