@@ -590,14 +590,15 @@ class GLWindowSink:
             else:
                 glfw.window_hint(glfw.VISIBLE, glfw.FALSE)
             context_hints(glfw)  # OpenGL 4.1 core on a Mac, for the shaders
-            ww, wh = _first_size(glfw, w, h)
+            ww, wh = (2560, 1440) if sys.platform.startswith("linux") else _first_size(glfw, w, h)
             self.win = self.glwin = glfw.create_window(ww, wh, "SmoovPlay", None, None)
             glfw.default_window_hints()
             if overlay_of is None:
                 self.windowed_pos = self._place_on_monitor(self.win, ww, wh)
                 glfw.show_window(self.win)
             glfw.make_context_current(self.win)
-        glfw.swap_interval(1 if st.vsync else 0)
+        if self.dx is None:
+            glfw.swap_interval(1 if st.vsync else 0)
         # Fullscreen stays up when another window takes the focus (a click on a second display, a notification), as
         # borderless fullscreen does in games. GLFW's default minimises it, which with DXGI could also stall Present.
         glfw.set_window_attrib(self.win, glfw.AUTO_ICONIFY, glfw.FALSE)
@@ -654,17 +655,18 @@ class GLWindowSink:
             self.fsr = FsrScaler(GL, None, hdr=self.hdr10)  # (its sharpness is set for each frame: _sharpness)
         except Exception as e:  # noqa: BLE001 - shader trouble just means another scaler
             print(f"[display] FSR 1 unavailable ({str(e)[:200]})")
-        self.vsr_why = ("it isn't used with HDR output yet" if self.hdr10 else
+        self.vsr_why = ("it isn't used with HDR output on the RTX Video SDK (install nvidia-vfx)" if self.hdr10 else
                         "it needs frames decoded on the GPU (the default for PS5 Remote Play)")
         self._vsr_args = None  # (w, h, clean) while RTX VSR can run but isn't made yet (_vsr_ready)
-        if self.gpu and not self.hdr10:  # RTX VSR works on frames that are already CUDA tensors (8-bit ones)
-            from .rtxvsr import unavailable_reason
-            why = unavailable_reason()
-            if why is None:
+        if self.gpu:  # RTX VSR works on CUDA tensors (8-bit, or float16 PQ HDR10 when using NVIDIA's vfx package)
+            from .rtxvsr import backend
+            vsr_backend, why = backend()
+            if why is None and (not self.hdr10 or vsr_backend == "vfx"):
                 self._vsr_args = (w, h, clean_source)
-            self.vsr_why = why
-            if why is not None and scaler == "vsr":
-                print(f"[display] RTX VSR unavailable ({why})")
+            elif why is not None:
+                self.vsr_why = why
+            if self._vsr_args is None and scaler == "vsr":
+                print(f"[display] RTX VSR unavailable ({self.vsr_why})")
         self.modes = [m for m, ok in (("fsr", self.fsr), ("vsr", self._vsr_args), ("bilinear", True)) if ok]
         self.mode = scaler if scaler in self.modes else self.modes[0]
         if self.mode == "vsr" and not self._vsr_ready():
@@ -868,6 +870,13 @@ class GLWindowSink:
         for settings "present" = Low delay in a window. Window capture's overlay always draws with OpenGL."""
         st = self.settings
         if self.overlay_of is None:
+            if sys.platform != "win32":
+                if hdr:
+                    self._open_vkhdr(w, h, hdr=True, peak=hdr_peak)
+                    self.hdr10 = self.dx is not None
+                    if self.dx is not None:
+                        self.fs_style = "monitor" if FULLSCREEN_STYLE == "none" else FULLSCREEN_STYLE
+                return
             mon = getattr(self, "target_monitor", None)
             device = mon.device if mon is not None else None
             hdr_on = KEEP_HDR and (windows_hdr_on(device) if device else windows_hdr_on())
@@ -955,6 +964,42 @@ class GLWindowSink:
             else:
                 print(f"[display] low-delay window presentation unavailable ({str(e)[:200]}); using OpenGL's own")
 
+    def _open_vkhdr(self, w: int, h: int, hdr: bool = True, peak: float = 1000.0) -> None:
+        """Linux Wayland HDR10 presentation via a Vulkan HDR10 swapchain shared zero-copy with OpenGL
+        (framegen/vkhdr_present.py). Leaves self.dx None if anything fails so the caller falls back cleanly."""
+        glfw = self.glfw
+        from .vkhdr_present import VkHdrPresenter, linux_display_hdr
+        win = glwin = None
+        try:
+            info = linux_display_hdr() or {}
+            avg_nits = float(info.get("full_frame_nits") or min(400.0, peak))
+            min_nits = float(info.get("min_nits") or 0.0001)
+            glfw.window_hint(glfw.VISIBLE, glfw.FALSE)
+            glwin = glfw.create_window(64, 64, "framegen (OpenGL)", None, None)
+            glfw.default_window_hints()
+            if not glwin:
+                raise RuntimeError("couldn't open an OpenGL context")
+            glfw.window_hint(glfw.CLIENT_API, glfw.NO_API)
+            win = glfw.create_window(2560, 1440, "SmoovPlay", None, None)
+            glfw.default_window_hints()
+            if not win:
+                raise RuntimeError("couldn't open the Vulkan window")
+            glfw.make_context_current(glwin)
+            fw, fh = glfw.get_framebuffer_size(win)
+            self.dx = VkHdrPresenter(self.GL, glfw, win, fw, fh, hdr=hdr, peak_nits=peak,
+                                     avg_nits=avg_nits, min_nits=min_nits)
+            self.win, self.glwin = win, glwin
+            print(f"[display] window presentation: Vulkan HDR10 (10-bit, PQ, BT.2020, peak {peak:.0f} nits) "
+                  "(Experimental)")
+        except Exception as e:  # noqa: BLE001 - any failure: OpenGL's own SDR presentation
+            glfw.default_window_hints()
+            glfw.make_context_current(None)
+            for wnd in (win, glwin):
+                if wnd:
+                    glfw.destroy_window(wnd)
+            self.dx = None
+            print(f"[display] Vulkan HDR10 output unavailable ({str(e)[:200]}); showing HDR in SDR")
+
     def _target(self) -> int:
         """The framebuffer the picture is drawn into: the window's own, or DXGI's offscreen one."""
         return self.dx.fbo if self.dx is not None else 0
@@ -1032,7 +1077,8 @@ class GLWindowSink:
                 self.toast(f"Monitor: {BY_KEY['monitor'].name(st.monitor)} (next Play)", 4.0)
             return
         elif key == "vsync":
-            glfw.swap_interval(1 if st.vsync else 0)
+            if self.dx is None:
+                glfw.swap_interval(1 if st.vsync else 0)
         elif key in ("look", "look_on"):
             if not self.menu.open:
                 self.toast(f"Look: {self.looks.name() if st.look_on else 'Off'}")
@@ -1175,7 +1221,9 @@ class GLWindowSink:
             wy = ay + max(40 if ah > wh + 40 else 0, (ah - wh) // 2)
         else:
             wx, wy = 80, 80
-        glfw.set_window_pos(win, wx, wy)
+        is_wayland = sys.platform != "win32" and os.environ.get("PYGLFW_LIBRARY_VARIANT") == "wayland"
+        if not is_wayland:
+            glfw.set_window_pos(win, wx, wy)
         glfw.set_window_size(win, ww, wh)
         return (wx, wy, ww, wh)
 
@@ -1185,7 +1233,8 @@ class GLWindowSink:
             self._overlay_at, self._overlay_check = None, 0.0
             self._follow()
             return
-        if self.fs_style == "borderless" or (self.dx is None and self.fs_style != "monitor"):
+        is_wayland = sys.platform != "win32" and os.environ.get("PYGLFW_LIBRARY_VARIANT") == "wayland"
+        if not is_wayland and (self.fs_style == "borderless" or (self.dx is None and self.fs_style != "monitor")):
             self._set_borderless(on)
             return
         if bool(glfw.get_window_monitor(win)) == on:
@@ -1193,14 +1242,16 @@ class GLWindowSink:
         t0 = time.perf_counter()
         if not on:
             x, y, ww, wh = self.windowed_pos or (80, 80, min(self.w, 1600), min(self.h, 900))
-            glfw.set_window_monitor(win, None, x, y, ww, wh, 0)
+            glfw.set_window_monitor(win, None, 0 if is_wayland else x, 0 if is_wayland else y, ww, wh, 0)
         else:
-            self.windowed_pos = (*glfw.get_window_pos(win), *glfw.get_window_size(win))
-            mon = self._monitor_under_window()
+            pos = (0, 0) if is_wayland else glfw.get_window_pos(win)
+            self.windowed_pos = (*pos, *glfw.get_window_size(win))
+            mon = glfw.get_primary_monitor() if is_wayland else self._monitor_under_window()
             mode = glfw.get_video_mode(mon)
             glfw.set_window_monitor(win, mon, 0, 0, mode.size.width, mode.size.height, mode.refresh_rate)
         _say_if_slow("fullscreen " + ("on" if on else "off"), t0)
-        glfw.swap_interval(1 if self.settings.vsync else 0)
+        if self.dx is None:
+            glfw.swap_interval(1 if self.settings.vsync else 0)
 
     def _monitor_under_window(self):
         """Where fullscreen goes: the monitor the window is mostly on, so F fills the screen it was moved to rather

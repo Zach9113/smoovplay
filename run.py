@@ -503,7 +503,21 @@ def main() -> int:
             hdr_why = "SmoovPlay's HDR needs an NVIDIA card for now"
         else:
             hdr_out = "sdr8"
-            if settings.hdr == "hdr10":
+            if settings.hdr == "hdr10" and sys.platform != "win32":
+                from framegen.vkhdr_present import HDR_FORCE, linux_display_hdr
+                shown = linux_display_hdr()
+                if not a.display or a.display_cv or a.out:
+                    print("[run] HDR output needs the video window; showing HDR in SDR")
+                elif HDR_FORCE or (shown is not None and shown["hdr"]):
+                    hdr_out = "pq16"
+                    if shown is not None and shown["hdr"] and shown["max_nits"] > 0:
+                        hdr_peak = shown["max_nits"]
+                    print("[run] HDR output: Vulkan HDR10"
+                          + (f" to a display that goes to about {hdr_peak:.0f} nits" if hdr_peak else "")
+                          + (" (testing: FRAMEGEN_HDR_FORCE)" if HDR_FORCE else ""))
+                else:
+                    print("[run] HDR output: enable HDR in KDE Display Settings for your monitor; showing HDR in SDR")
+            elif settings.hdr == "hdr10":
                 from framegen.dxgi_present import HDR_FORCE, display_hdr
                 shown = display_hdr(device=target_mon.device) if target_mon is not None else display_hdr()
                 if not a.display or a.display_cv or a.out:
@@ -679,7 +693,9 @@ def main() -> int:
         torch.cuda.empty_cache()
         cfg, interp = build_or_rife(session_config())  # with 8-bit frames
     if kind == "chiaki" and hasattr(src, "set_hdr"):
-        src.set_hdr(hdr_out, hdr_peak if hdr10[0] else None, why=hdr_why)
+        # On Linux Wayland, KWin's color manager already knows the monitor's EDID peak and maps HDR10 surfaces using
+        # our VK_EXT_hdr_metadata, so pass raw PQ through (display_peak=None) so in-game HDR calibration works 1:1.
+        src.set_hdr(hdr_out, (hdr_peak if sys.platform == "win32" else None) if hdr10[0] else None, why=hdr_why)
     sink = MultiSink(window, FileSink(a.out, src.w, src.h) if a.out else None)
     settings.watch(model_rows)  # before Remote's own watcher, so what it publishes is already up to date
     model_rows()
