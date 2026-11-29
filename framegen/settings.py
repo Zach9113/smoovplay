@@ -130,16 +130,16 @@ SPECS: tuple[Spec, ...] = (
     # testing with run.py --model; one becomes a choice here once it's tested in real time and setup prepares it.
     # NVIDIA VFG (framegen/vfg.py): offered once the user has set it up on the launcher's Settings page. Its licence
     # forbids publishing benchmark results, so nothing here compares its speed or quality with RIFE's.
-    Spec("model", "Interpolation model", ("4.22.lite", "vfg"), "4.22.lite",
-         {"4.22.lite": "RIFE 4.22 lite", "vfg": "NVIDIA VFG"}, live=False,
+    Spec("model", "Interpolation model", ("4.26", "4.25", "4.22.lite", "vfg"), "4.26",
+         {"4.26": "RIFE 4.26 (Full)", "4.25": "RIFE 4.25 (Full)", "4.22.lite": "RIFE 4.22 lite", "vfg": "NVIDIA VFG"}, live=False,
          group="Smoothness", quick=True, later="Support for other interpolation models may come in a later version.",
-         hints={"4.22.lite": "Fast and tested. The default.",
-                "vfg": "NVIDIA's own frame generation, for RTX 40 and 50 series cards. A separate download "
+         hints={"4.26": "Full-size RIFE model (sharper motion, less ghosting on RTX 4090).",
+                "4.25": "Full-size RIFE 4.25 model.",
+                "4.22.lite": "Fast lightweight model.",
+                "vfg": "NVIDIA's own frame generation, for RTX\u00a040 and 50 series cards. A separate download "
                        "from NVIDIA."},
-         help="The AI model that draws the in-between frames. RIFE 4.22 lite is the one SmoovPlay is tuned and "
-              "tested with, fast enough for 90 and 120 fps. NVIDIA VFG (Video Frame Generation) is NVIDIA's own, "
-              "for RTX 40 and 50 series cards: SmoovPlay's Settings page downloads it from NVIDIA once you accept "
-              "NVIDIA's licence."),
+         help="The AI model that draws the in-between frames. RIFE 4.26 (Full) is the highest quality RIFE model for "
+              "fast cards like the RTX 4090; RIFE 4.22 lite is the lighter model."),
     Spec("vfg_quality", "VFG quality", ("low", "medium", "high"), "medium",
          {"low": "Low", "medium": "Medium", "high": "High"}, live=False, group="Smoothness", applies=("model", ("vfg",)),
          hints={"low": "The lightest on your graphics card.", "medium": "Balanced. The default.",
@@ -152,14 +152,14 @@ SPECS: tuple[Spec, ...] = (
     # judged by eye (scripts/steady_hud_compare.py), RIFE alone looked as good.
     # framegen/steady.py, after RIFE or NVIDIA VFG alike (with VFG, each in-between frame is also converted to apply it).
     Spec("steady_hud", "Steady HUD", (False, True), False, ON_OFF, group="Smoothness",
-         applies=("model", ("4.22.lite", "vfg")),
+         applies=("model", ("4.26", "4.25", "4.22.lite", "vfg")),
          help="Keeps the parts of the picture that don't move, like the map, health bar and subtitles, exactly as "
               "the game drew them, so they don't wobble when the scene behind them moves. Results vary by game, and "
               "often there's no visible difference. If a small, fast object ever flickers, turn it off.",
          impact={"picture": "Steadier HUD in some games; in others, slightly worse elsewhere.",
                  "speed": "About 0.5 ms more work per real frame, and a little more delay."}),
     Spec("engine", "AI engine", ("auto", "trt", "torch"), "auto",
-         {"auto": "Auto", "trt": "TensorRT", "torch": "PyTorch"}, live=False, group="Smoothness", applies=("model", ("4.22.lite",)),
+         {"auto": "Auto", "trt": "TensorRT", "torch": "PyTorch"}, live=False, group="Smoothness", applies=("model", ("4.26", "4.25", "4.22.lite")),
          hints={"auto": "The faster one for your settings. Recommended.",
                 "trt": "Fastest at full motion detail. Its first start on a graphics card takes a minute or two.",
                 "torch": "Starts at once. Fastest at half motion detail."},
@@ -169,7 +169,7 @@ SPECS: tuple[Spec, ...] = (
          impact={"picture": "None: both draw the same frames.",
                  "speed": "TensorRT is about 12% faster at full motion detail, PyTorch at half."}),
     Spec("motion", "Motion detail", ("auto", "full", "half"), "auto",
-         {"auto": "Auto", "full": "Full", "half": "Half"}, live=False, group="Smoothness", applies=("model", ("4.22.lite",)),
+         {"auto": "Auto", "full": "Full", "half": "Half"}, live=False, group="Smoothness", applies=("model", ("4.26", "4.25", "4.22.lite")),
          hints={"auto": "Full; Half at 120 fps, a 1440p capture at 90, or where Full is too slow for this card; less for 4K. Recommended.",
                 "full": "Sharpest on fast motion. The slowest.",
                 "half": "About 40% faster. A little softer on fast detail."},
