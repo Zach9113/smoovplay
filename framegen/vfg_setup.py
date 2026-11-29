@@ -26,8 +26,12 @@ import time
 from pathlib import Path
 
 PACKAGE, VERSION = "nvidia-vfx", "0.2.0.0"
-# nvidia_vfx-0.2.0.0-cp312-abi3-win_amd64.whl on https://pypi.nvidia.com (pypi.org only has an empty placeholder)
-WHEEL_SHA256 = "cebaa12411f7e22b39293205c5c4d07b8073d14ca1e0e7727ee4375207a36445"
+# nvidia_vfx-0.2.0.0-cp312-abi3-{win_amd64,manylinux_2_27_x86_64.manylinux_2_28_x86_64}.whl on https://pypi.nvidia.com
+WHEEL_SHA256 = (
+    "0252866a7b798a6f92c8543443d88f716e8c5bbc6a7ddd77a2754728dada9fa8"
+    if sys.platform.startswith("linux")
+    else "cebaa12411f7e22b39293205c5c4d07b8073d14ca1e0e7727ee4375207a36445"
+)
 INDEX = "https://pypi.nvidia.com"
 SIZE_MB = 540  # installed size, for the launcher's "about 540 MB"
 MARKER = "smoovplay-vfg.json"
